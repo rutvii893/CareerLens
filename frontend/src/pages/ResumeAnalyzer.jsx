@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { UploadCloud, FileText, AlertCircle, CheckCircle2, ArrowRight, ShieldCheck, FileCheck } from 'lucide-react';
-import api from '../services/api';
+import { resumeService } from '../services/resumeService';
 
 const ResumeAnalyzer = () => {
   const navigate = useNavigate();
@@ -23,18 +23,25 @@ const ResumeAnalyzer = () => {
       return;
     }
 
-    const formData = new FormData();
-    formData.append('file', file);
-
     setUploading(true);
     setError('');
 
     try {
-      const response = await api.post('/resumes/upload', formData);
-      setResult(response.data);
+      const data = await resumeService.uploadResume(file);
+      setResult(data);
     } catch (err) {
       console.error('Upload failed:', err);
-      setError(err.response?.data?.detail || 'Upload failed. Please ensure the file is a readable PDF or DOCX under 10MB.');
+      if (err.code === 'ECONNABORTED') {
+        setError('Resume analysis timed out while processing. Please try again.');
+      } else if (!err.response) {
+        setError('Cannot reach the CareerLens backend server. Please verify the backend is running on port 8000.');
+      } else if (err.response.status === 401) {
+        setError('Your session has expired. Please log in again.');
+      } else if (err.response.status === 413) {
+        setError('File exceeds the 10MB size limit.');
+      } else {
+        setError(err.response?.data?.detail || 'Upload failed. Please ensure the file is a readable PDF or DOCX under 10MB.');
+      }
     } finally {
       setUploading(false);
     }

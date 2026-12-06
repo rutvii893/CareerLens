@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Search, 
   MapPin, 
@@ -28,6 +28,10 @@ import { useSearchParams } from 'react-router-dom';
 import { useUser } from '../context/UserContext';
 import { jobService } from '../services/jobService';
 import { userService } from '../services/userService';
+import CareerLevelSelector from '../components/jobs/CareerLevelSelector';
+import FresherFilters from '../components/jobs/FresherFilters';
+import ExperiencedFilters from '../components/jobs/ExperiencedFilters';
+import JobCard from '../components/jobs/JobCard';
 
 const COUNTRIES = [
   { code: 'in', label: 'India 🇮🇳' },
@@ -41,16 +45,35 @@ const COUNTRIES = [
 
 const STATUS_CONFIG = {
   saved: { label: 'Saved', bg: 'bg-slate-100 text-slate-700 border-slate-200' },
-  applied: { label: 'Applied', bg: 'bg-blue-50 text-blue-700 border-blue-200' },
-  interviewing: { label: 'Interviewing', bg: 'bg-purple-50 text-purple-700 border-purple-200' },
-  offer: { label: 'Offer Received', bg: 'bg-blue-50 text-blue-800 border-blue-200' },
+  applied: { label: 'Applied', bg: 'bg-purple-50 text-purple-700 border-purple-200' },
+  shortlisted: { label: 'Shortlisted', bg: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
+  interviewing: { label: 'Interviewing', bg: 'bg-violet-50 text-violet-700 border-violet-200' },
+  interview_scheduled: { label: 'Interview Scheduled', bg: 'bg-violet-50 text-violet-700 border-violet-200' },
+  offer: { label: 'Offer Received', bg: 'bg-purple-100 text-purple-900 border-purple-300' },
   rejected: { label: 'Archived / Rejected', bg: 'bg-red-50 text-red-700 border-red-200' },
 };
 
 const JobRecommendations = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { targetRole: globalTargetRole } = useUser();
+  const { user, targetRole: globalTargetRole } = useUser();
   const [activeTab, setActiveTab] = useState('live'); // 'live' | 'saved' | 'internal'
+
+  // Career Level & Experience-Aware Filters
+  const [careerLevel, setCareerLevel] = useState('fresher');
+  const [savingCareerLevel, setSavingCareerLevel] = useState(false);
+  const [sortBy, setSortBy] = useState('best_match');
+  const [advancedFilters, setAdvancedFilters] = useState({
+    work_arrangement: 'all',
+    job_type: 'all',
+    experience_range: '',
+    exact_years: '',
+    company: '',
+    skills: '',
+    current_title: '',
+    previous_title: '',
+    industry: '',
+    notice_period: '',
+  });
 
   // Live Adzuna Search State
   const [query, setQuery] = useState(searchParams.get('q') || globalTargetRole || 'Software Engineer');
@@ -71,6 +94,7 @@ const JobRecommendations = () => {
   });
   const [liveLoading, setLiveLoading] = useState(false);
   const [liveError, setLiveError] = useState('');
+  const abortControllerRef = useRef(null);
   const [expandedJobId, setExpandedJobId] = useState(null);
   const [savedJobIds, setSavedJobIds] = useState(new Set());
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
@@ -93,13 +117,70 @@ const JobRecommendations = () => {
     }
   }, [globalTargetRole]);
 
+  // Sync career level & saved preferences from user profile
+  useEffect(() => {
+    if (!user) return;
+    const prefs = user.preferences || {};
+    let detectedLevel = prefs.career_level;
+    if (!detectedLevel && user.experience) {
+      const expLow = user.experience.toLowerCase();
+      if (expLow.includes('fresher') || expLow.includes('0')) {
+        detectedLevel = 'fresher';
+      } else if (/\d+/.test(expLow)) {
+        detectedLevel = 'experienced';
+      }
+    }
+    if (detectedLevel === 'fresher' || detectedLevel === 'experienced') {
+      setCareerLevel(detectedLevel);
+    }
+    setAdvancedFilters((prev) => ({
+      ...prev,
+      exact_years: prefs.years_of_experience ?? prev.exact_years,
+      current_title: prefs.current_job_title || prev.current_title,
+      previous_title: prefs.previous_job_title || prev.previous_title,
+      industry: prefs.industry || prev.industry,
+      notice_period: prefs.notice_period || prev.notice_period,
+    }));
+  }, [user]);
+
   // Initial load
   useEffect(() => {
     fetchLiveJobs(1);
     fetchSavedJobs();
   }, []);
 
-  const fetchLiveJobs = async (targetPage = 1) => {
+  const handleCareerLevelChange = async (newLevel) => {
+    setCareerLevel(newLevel);
+    setSavingCareerLevel(true);
+    try {
+      await userService.updateCareerPreferences({
+        career_level: newLevel,
+        years_of_experience: advancedFilters.exact_years !== '' ? Number(advancedFilters.exact_years) : undefined,
+        current_job_title: advancedFilters.current_title || undefined,
+        previous_job_title: advancedFilters.previous_title || undefined,
+        industry: advancedFilters.industry || undefined,
+        notice_period: advancedFilters.notice_period || undefined,
+      });
+    } catch (err) {
+      console.warn('Could not persist career level preference:', err);
+    } finally {
+      setSavingCareerLevel(false);
+    }
+    fetchLiveJobs(1, newLevel);
+  };
+
+  const fetchLiveJobs = async (
+    targetPage = 1,
+    levelOverride = careerLevel,
+    sortOverride = sortBy,
+    expRangeOverride = advancedFilters.experience_range,
+  ) => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setLiveLoading(true);
     setLiveError('');
     try {
@@ -111,16 +192,33 @@ const JobRecommendations = () => {
         results_per_page: resultsPerPage,
         salary_min: salaryMin ? parseInt(salaryMin, 10) : undefined,
         personalized: personalized,
+        resume_id: internalResumeId ? parseInt(internalResumeId, 10) : undefined,
+        career_level: levelOverride,
+        sort_by: sortOverride,
+        work_arrangement: advancedFilters.work_arrangement !== 'all' ? advancedFilters.work_arrangement : undefined,
+        job_type: advancedFilters.job_type !== 'all' ? advancedFilters.job_type : undefined,
+        experience_range: expRangeOverride || undefined,
+        exact_years: advancedFilters.exact_years !== '' ? Number(advancedFilters.exact_years) : undefined,
+        company: advancedFilters.company.trim() || undefined,
+        skills: advancedFilters.skills.trim() || undefined,
+        current_title: advancedFilters.current_title.trim() || undefined,
+        previous_title: advancedFilters.previous_title.trim() || undefined,
+        industry: advancedFilters.industry.trim() || undefined,
       };
-      const data = await jobService.searchLiveJobs(params);
+      const data = await jobService.searchLiveJobs(params, controller.signal);
       setLiveData(data);
       setPage(data.page || targetPage);
     } catch (err) {
+      if (err.code === 'ERR_CANCELED' || err.name === 'CanceledError') {
+        return;
+      }
       console.error('Failed to search Adzuna jobs:', err);
       const detail = err.response?.data?.detail;
       setLiveError(detail || 'Could not load job listings. Please ensure the Adzuna API credentials are configured in backend/.env');
     } finally {
-      setLiveLoading(false);
+      if (abortControllerRef.current === controller) {
+        setLiveLoading(false);
+      }
     }
   };
 
@@ -227,6 +325,13 @@ const JobRecommendations = () => {
           {saveSuccessMsg}
         </div>
       )}
+
+      {/* Career Level Selection */}
+      <CareerLevelSelector
+        value={careerLevel}
+        onChange={handleCareerLevelChange}
+        saving={savingCareerLevel}
+      />
 
       {/* Tabs */}
       <div className="flex border-b border-slate-200 gap-2">
@@ -337,161 +442,134 @@ const JobRecommendations = () => {
                   type="checkbox"
                   checked={personalized}
                   onChange={(e) => setPersonalized(e.target.checked)}
-                  className="rounded text-[#2563eb] focus:ring-[#2563eb]"
+                  className="rounded text-purple-600 focus:ring-purple-600"
                 />
-                <Sparkles className="w-3.5 h-3.5 text-[#2563eb]" />
-                Personalize matches using my resume and catalogued skills
+                <Sparkles className="w-3.5 h-3.5 text-purple-600" />
+                Personalize matches ({careerLevel === 'fresher' ? 'Fresher AI Mode' : 'Experienced AI Mode'})
               </label>
 
-              {liveData.user_skills_used?.length > 0 && (
-                <div className="flex items-center gap-1.5 text-slate-500">
-                  <span>Skills matched:</span>
-                  <div className="flex flex-wrap gap-1">
-                    {liveData.user_skills_used.slice(0, 6).map((s) => (
-                      <span key={s} className="px-2 py-0.5 bg-blue-50 text-[#2563eb] rounded-md text-[10px] font-semibold">
-                        {s}
-                      </span>
-                    ))}
-                  </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-500 font-medium">Sort:</span>
+                  <select
+                    value={sortBy}
+                    onChange={(e) => {
+                      setSortBy(e.target.value);
+                      fetchLiveJobs(1, careerLevel, e.target.value);
+                    }}
+                    className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 focus:outline-none focus:border-purple-500"
+                  >
+                    <option value="best_match">Best Match</option>
+                    <option value="most_recent">Most Recent</option>
+                    <option value="experience_level">Experience Level</option>
+                    <option value="salary">Salary</option>
+                  </select>
                 </div>
-              )}
+
+                {liveData.user_skills_used?.length > 0 && (
+                  <div className="flex items-center gap-1.5 text-slate-500">
+                    <span>Skills:</span>
+                    <div className="flex flex-wrap gap-1">
+                      {liveData.user_skills_used.slice(0, 5).map((s) => (
+                        <span key={s} className="px-2 py-0.5 bg-purple-50 text-purple-700 rounded-md text-[10px] font-semibold">
+                          {s}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
+
+            {careerLevel === 'fresher' ? (
+              <FresherFilters filters={advancedFilters} onChange={setAdvancedFilters} />
+            ) : (
+              <ExperiencedFilters
+                filters={advancedFilters}
+                onChange={setAdvancedFilters}
+                onBandSelect={(band) => fetchLiveJobs(1, careerLevel, sortBy, band)}
+              />
+            )}
           </form>
 
           {liveError && (
-            <div className="bg-red-50 border border-red-200 rounded-2xl p-5 text-red-800 flex items-start gap-3">
-              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-red-600" />
-              <div>
-                <strong className="block text-sm font-semibold">Search Notice</strong>
-                <p className="text-sm mt-0.5">{liveError}</p>
+            <div className="bg-red-50 border border-red-200 rounded-2xl p-5 text-red-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-red-600" />
+                <div>
+                  <strong className="block text-sm font-semibold">Search Notice</strong>
+                  <p className="text-sm mt-0.5">{liveError}</p>
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={() => fetchLiveJobs(page)}
+                className="px-4 py-2 bg-white border border-red-200 hover:bg-red-100/60 text-red-800 rounded-xl text-xs font-semibold shrink-0 cursor-pointer"
+              >
+                Retry Search
+              </button>
             </div>
           )}
 
           {liveLoading && (
-            <div className="min-h-64 flex flex-col items-center justify-center bg-white rounded-2xl border border-slate-200">
-              <LoaderCircle className="w-8 h-8 animate-spin text-[#2563eb] mb-3" />
-              <p className="text-sm font-medium text-slate-600">Querying live job listings from Adzuna...</p>
+            <div className="space-y-4" aria-busy="true">
+              {[1, 2, 3].map((idx) => (
+                <div key={idx} className="bg-white p-6 rounded-2xl border border-slate-200/80 animate-pulse space-y-3">
+                  <div className="h-5 w-64 bg-slate-200 rounded" />
+                  <div className="h-3.5 w-48 bg-slate-100 rounded" />
+                  <div className="h-12 w-full bg-slate-100 rounded-xl" />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {!liveLoading && !liveError && liveData.results?.length === 0 && (
+            <div className="py-14 text-center bg-white rounded-2xl border border-dashed border-purple-200 p-8">
+              <Briefcase className="w-10 h-10 text-purple-300 mx-auto mb-3" />
+              <h3 className="text-base font-bold font-jakarta text-slate-900">No matching job listings on this page</h3>
+              <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 mb-4">
+                {liveData.total_count > 0
+                  ? `Adzuna returned ${liveData.total_count.toLocaleString()} total vacancies, but none on page ${page} matched your active experience/work-arrangement filters.`
+                  : 'Try broadening your keywords, location, or experience filters.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const reset = {
+                    work_arrangement: 'all',
+                    job_type: 'all',
+                    experience_range: '',
+                    exact_years: '',
+                    company: '',
+                    skills: '',
+                    current_title: '',
+                    previous_title: '',
+                    industry: '',
+                    notice_period: '',
+                  };
+                  setAdvancedFilters(reset);
+                  fetchLiveJobs(1, careerLevel, sortBy, '');
+                }}
+                className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-semibold cursor-pointer"
+              >
+                Reset Filters & Retry
+              </button>
             </div>
           )}
 
           {!liveLoading && !liveError && liveData.results?.length > 0 && (
             <div className="space-y-4">
-              {liveData.results.map((job) => {
-                const badge = getScoreBadge(job.match_score);
-                const isSaved = savedJobIds.has(job.title + job.company);
-                const isExpanded = expandedJobId === job.id;
-
-                return (
-                  <article
-                    key={job.id}
-                    className="bg-white p-6 rounded-2xl border border-slate-200/80 hover:border-slate-300 shadow-sm transition-all"
-                  >
-                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-5">
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-start justify-between gap-3">
-                          <div>
-                            <h2 className="text-lg font-bold font-jakarta text-slate-900 leading-snug">
-                              {job.title}
-                            </h2>
-                            <p className="text-sm font-semibold text-slate-600 mt-0.5 flex items-center gap-1.5">
-                              <Building className="w-4 h-4 text-slate-400" />
-                              {job.company}
-                              <span className="text-slate-300">•</span>
-                              <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                              {job.location}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 mt-3 text-xs">
-                          {job.formatted_salary && (
-                            <span className="px-2.5 py-1 bg-blue-50 text-blue-800 border border-blue-200/60 rounded-lg font-bold">
-                              {job.formatted_salary}
-                            </span>
-                          )}
-                          <span className="px-2.5 py-1 bg-slate-100 text-slate-700 rounded-lg font-medium">
-                            {job.job_type}
-                          </span>
-                          {job.category && (
-                            <span className="px-2.5 py-1 bg-slate-50 text-slate-600 rounded-lg border border-slate-200/70 font-medium">
-                              {job.category}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="text-xs text-slate-600 mt-3 leading-relaxed">
-                          <p>{isExpanded ? job.description : (job.description?.slice(0, 220) + (job.description?.length > 220 ? '...' : ''))}</p>
-                          {job.description?.length > 220 && (
-                            <button
-                              onClick={() => setExpandedJobId(isExpanded ? null : job.id)}
-                              className="text-xs font-bold text-[#3B82F6] hover:underline mt-1"
-                            >
-                              {isExpanded ? 'Show less' : 'Read more'}
-                            </button>
-                          )}
-                        </div>
-
-                        {(job.matched_skills?.length > 0 || job.missing_skills?.length > 0) && (
-                          <div className="flex flex-wrap items-center gap-1.5 mt-3 pt-3 border-t border-slate-100 text-xs">
-                            {job.matched_skills.map((s) => (
-                              <span key={s} className="px-2 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded-md font-medium flex items-center gap-1">
-                                <CheckCircle2 className="w-3 h-3 text-[#3B82F6]" /> {s}
-                              </span>
-                            ))}
-                            {job.missing_skills.map((s) => (
-                              <span key={s} className="px-2 py-0.5 bg-purple-50 text-purple-800 border border-purple-200 rounded-md font-medium">
-                                + {s}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Score & Actions */}
-                      <div className="flex lg:flex-col items-center lg:items-end justify-between gap-3 shrink-0 pt-3 lg:pt-0 border-t lg:border-t-0 border-slate-100">
-                        {personalized && job.match_score > 0 ? (
-                          <div className={`px-3.5 py-2 rounded-xl border text-right ${badge.bg}`}>
-                            <div className="flex items-center gap-1.5 justify-end">
-                              <span className={`w-2 h-2 rounded-full ${badge.dot}`} />
-                              <span className="text-base font-extrabold font-jakarta">{job.match_score}%</span>
-                            </div>
-                            <span className="text-[10px] block font-semibold uppercase tracking-wider opacity-90">
-                              Skill Match
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="text-xs text-slate-400 font-medium">Adzuna Verified</div>
-                        )}
-
-                        <div className="flex items-center gap-2">
-                          <button
-                            onClick={() => handleSaveJob(job)}
-                            disabled={isSaved}
-                            className={`px-3 py-2 text-xs font-semibold rounded-xl border transition-all flex items-center gap-1.5 ${
-                              isSaved
-                                ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                                : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200 shadow-sm'
-                            }`}
-                          >
-                            {isSaved ? <BookmarkCheck className="w-4 h-4 text-[#3B82F6]" /> : <Bookmark className="w-4 h-4" />}
-                            {isSaved ? 'Saved' : 'Save Job'}
-                          </button>
-
-                          <a
-                            href={job.redirect_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-4 py-2 bg-[#2563eb] hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shadow-sm"
-                          >
-                            Apply <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                        </div>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
+              {liveData.results.map((job) => (
+                <JobCard
+                  key={job.id}
+                  job={job}
+                  personalized={personalized}
+                  isSaved={savedJobIds.has(job.title + job.company)}
+                  isExpanded={expandedJobId === job.id}
+                  onToggleExpand={() => setExpandedJobId(expandedJobId === job.id ? null : job.id)}
+                  onSave={handleSaveJob}
+                />
+              ))}
             </div>
           )}
 
@@ -593,6 +671,8 @@ const JobRecommendations = () => {
                       >
                         <option value="saved">Saved</option>
                         <option value="applied">Applied</option>
+                        <option value="shortlisted">Shortlisted</option>
+                        <option value="interview_scheduled">Interview Scheduled</option>
                         <option value="interviewing">Interviewing</option>
                         <option value="offer">Offer Received</option>
                         <option value="rejected">Archived</option>

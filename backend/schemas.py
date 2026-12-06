@@ -339,9 +339,22 @@ class AdzunaJobItem(BaseModel):
     category: Optional[str] = None
     redirect_url: str
     created: str
-    match_score: float = 0.0
+    created_iso: Optional[str] = None
+    work_arrangement: str = 'Not specified'
+    experience_required: str = 'Not specified'
+    experience_min_years: Optional[float] = None
+    experience_max_years: Optional[float] = None
+    career_level_fit: str = 'any'
+    company_logo: Optional[str] = None
+    required_skills: List[str] = []
+    match_score: Optional[float] = 0.0
+    insufficient_data: bool = False
     matched_skills: List[str] = []
     missing_skills: List[str] = []
+    recommendation_reasons: List[str] = []
+    experience_mismatch: Optional[str] = None
+    score_breakdown: dict = {}
+    url_valid: bool = True
     source: str = 'adzuna'
 
 
@@ -354,6 +367,21 @@ class AdzunaJobSearchResponse(BaseModel):
     country: str = 'in'
     personalized: bool = False
     user_skills_used: List[str] = []
+    career_level: str = 'fresher'
+    sort_by: str = 'best_match'
+    provider_status: str = 'ok'
+    insufficient_profile_data: bool = False
+
+
+class CareerLevelPreferencesUpdate(BaseModel):
+    career_level: str = Field(..., pattern='^(fresher|experienced)$')
+    years_of_experience: Optional[float] = Field(None, ge=0, le=60)
+    current_job_title: Optional[str] = Field(None, max_length=255)
+    previous_job_title: Optional[str] = Field(None, max_length=255)
+    industry: Optional[str] = Field(None, max_length=128)
+    notice_period: Optional[str] = Field(None, max_length=64)
+    expected_salary: Optional[str] = Field(None, max_length=128)
+    work_arrangement: Optional[str] = Field(None, max_length=64)
 
 
 class SavedJobCreate(BaseModel):
@@ -390,7 +418,7 @@ class SavedJobRead(BaseModel):
 
 
 class ApplicationStatusUpdate(BaseModel):
-    status: str = Field(..., pattern='^(saved|applied|interviewing|offer|rejected)$')
+    status: str = Field(..., pattern='^(saved|applied|shortlisted|interviewing|interview_scheduled|offer|rejected)$')
     notes: Optional[str] = None
 
 
@@ -505,3 +533,96 @@ class InterviewSessionRead(BaseModel):
     score: Optional[float] = None
     created_at: datetime
     updated_at: datetime
+
+
+class DashboardSummaryCards(BaseModel):
+    career_readiness_score: float = 0.0
+    total_skills_identified: int = 0
+    matched_job_opportunities: int = 0
+    applications_submitted: int = 0
+    interview_opportunities: int = 0
+
+
+class SkillProficiencyItem(BaseModel):
+    name: str
+    category: str = 'Other'
+    proficiency: float = 0.0
+    target_score: float = 80.0
+    status: str = 'needs_improvement'
+    source: str = 'verified'
+    details: str = ''
+
+
+class RadarDimensionItem(BaseModel):
+    dimension: str
+    score: Optional[float] = None
+    available: bool = False
+    explanation: str = ''
+
+
+class SkillTimelinePoint(BaseModel):
+    period_key: str
+    period_label: str
+    avg_skill_score: Optional[float] = None
+    ats_score: Optional[float] = None
+    skills_count: int = 0
+    interview_score: Optional[float] = None
+    records_count: int = 0
+
+
+class SkillDevelopmentTimeline(BaseModel):
+    period: str = 'monthly'
+    has_sufficient_history: bool = False
+    previous_avg_score: Optional[float] = None
+    current_avg_score: Optional[float] = None
+    trend_delta: Optional[float] = None
+    points: List[SkillTimelinePoint] = []
+
+
+class ApplicationStageItem(BaseModel):
+    stage: str
+    key: str
+    count: int = 0
+
+
+class ApplicationAnalytics(BaseModel):
+    total_applications: int = 0
+    saved_count: int = 0
+    interviews_received: int = 0
+    successful_applications: int = 0
+    conversion_rate: float = 0.0
+    days_filter: Optional[int] = None
+    breakdown: List[ApplicationStageItem] = []
+
+
+class SkillGapComparisonItem(BaseModel):
+    name: str
+    category: str = 'Other'
+    current_score: float = 0.0
+    required_score: float = 80.0
+    gap: float = 0.0
+    status: str = 'missing'
+    priority: str = 'medium'
+
+
+class SkillGapInsights(BaseModel):
+    target_role: str
+    target_score: float = 80.0
+    overall_readiness: float = 0.0
+    matching_skills: List[SkillGapComparisonItem] = []
+    missing_skills: List[SkillGapComparisonItem] = []
+    skills_requiring_improvement: List[SkillGapComparisonItem] = []
+    recommended_priorities: List[str] = []
+
+
+class DashboardAnalyticsResponse(BaseModel):
+    target_role: str
+    available_roles: List[str] = []
+    summary_cards: DashboardSummaryCards
+    skill_proficiency: List[SkillProficiencyItem] = []
+    strongest_skills: List[str] = []
+    skills_needing_improvement: List[str] = []
+    readiness_radar: List[RadarDimensionItem] = []
+    skill_timeline: SkillDevelopmentTimeline
+    application_analytics: ApplicationAnalytics
+    skill_gap_analysis: SkillGapInsights

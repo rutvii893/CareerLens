@@ -72,7 +72,7 @@ ROLE_DOMAIN_CLUSTERS = {
         'aliases': ['full stack engineer', 'full stack developer', 'fullstack', 'full-stack', 'software engineer', 'software developer'],
         'primary_keywords': ['full stack', 'fullstack', 'software engineer', 'software developer'],
         'required_token_groups': [{'full', 'stack'}, {'fullstack'}, {'software', 'engineer'}, {'software', 'developer'}],
-        'adjacent_roles': ['frontend developer', 'backend developer'],
+        'adjacent_roles': ['frontend developer', 'frontend engineer', 'backend developer', 'backend engineer'],
         'conflicting_tokens': [],
     },
     'devops': {
@@ -282,9 +282,6 @@ _BENCHMARK_JOBS_INITIALIZED = False
 
 
 def ensure_default_roles(db: Session) -> None:
-    global _ROLES_INITIALIZED
-    if _ROLES_INITIALIZED:
-        return
     try:
         existing = {name.lower() for name in db.scalars(select(models.CareerRole.name)).all()}
         created = False
@@ -297,7 +294,6 @@ def ensure_default_roles(db: Session) -> None:
             created = True
         if created:
             db.commit()
-        _ROLES_INITIALIZED = True
     except Exception:
         db.rollback()
         raise

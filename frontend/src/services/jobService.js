@@ -1,8 +1,14 @@
 import api from './api';
 
 export const jobService = {
-  searchLiveJobs: async (params = {}) => {
-    const response = await api.get('/jobs/search', { params });
+  searchLiveJobs: async (params = {}, signal = undefined) => {
+    const cleaned = {};
+    Object.entries(params).forEach(([key, val]) => {
+      if (val !== undefined && val !== null && val !== '') {
+        cleaned[key] = val;
+      }
+    });
+    const response = await api.get('/jobs/search', { params: cleaned, signal });
     return response.data;
   },
   saveJob: async (jobData) => {

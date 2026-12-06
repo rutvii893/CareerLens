@@ -160,7 +160,22 @@ const CareerCoach = () => {
       setChatHistory((prev) => [...prev, coachMessage]);
     } catch (err) {
       console.error('Coach request failed:', err);
-      const detail = err.response?.data?.detail || 'Career Coach could not respond. Please try again.';
+      let detail = err.response?.data?.detail;
+      if (!detail) {
+        if (err.code === 'ECONNABORTED') {
+          detail = 'Career Coach request timed out. Please try again.';
+        } else if (!err.response) {
+          detail = 'Cannot reach the CareerLens backend server. Please verify the backend is running on port 8000.';
+        } else if (err.response.status === 401) {
+          detail = 'Your session has expired. Please log in again.';
+        } else if (err.response.status === 429) {
+          detail = 'AI quota or rate limit reached. Please try again in a moment.';
+        } else if (err.response.status === 503) {
+          detail = 'Career Coach AI service is temporarily unavailable.';
+        } else {
+          detail = 'Career Coach could not respond. Please try again.';
+        }
+      }
       setError(detail);
       const errorMessage = {
         sender: 'coach',

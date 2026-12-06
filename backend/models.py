@@ -28,6 +28,7 @@ class User(Base):
     interview_sessions = relationship('InterviewSession', back_populates='user', cascade='all, delete-orphan')
     career_roadmaps = relationship('CareerRoadmap', back_populates='user', cascade='all, delete-orphan')
     jobs = relationship('Job', back_populates='owner')
+    skill_history = relationship('SkillHistory', back_populates='user', cascade='all, delete-orphan')
 
     __table_args__ = (
         CheckConstraint("length(trim(name)) > 0", name='ck_users_name_not_blank'),
@@ -261,4 +262,21 @@ class CareerRoleSkill(Base):
 
     __table_args__ = (
         UniqueConstraint('role_id', 'skill_name', name='uq_career_role_skills_role_skill'),
+    )
+
+
+class SkillHistory(Base):
+    __tablename__ = 'skill_history'
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    skill_name = Column(String(128), nullable=False)
+    score = Column(Float, nullable=False)
+    source = Column(String(64), nullable=False, default='assessment')
+    recorded_at = Column(DateTime(timezone=True), default=func.now(), server_default=func.now(), nullable=False)
+
+    user = relationship('User', back_populates='skill_history')
+
+    __table_args__ = (
+        CheckConstraint('score >= 0 AND score <= 100', name='ck_skill_history_score_range'),
     )

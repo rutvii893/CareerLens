@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import math
 import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -8,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from ..config import settings
+from .job_matching_engine import matches_search_filters, parse_job_metadata, score_job_for_candidate
 from .resume_intelligence import SKILL_CATALOG, _contains_skill
 
 
@@ -149,6 +151,9 @@ def normalize_adzuna_job(
     raw_job: Dict[str, Any],
     country: str = 'in',
     user_skills: Optional[List[str]] = None,
+    candidate_profile: Optional[Dict[str, Any]] = None,
+    career_level: str = 'fresher',
+    selected_experience_band: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Normalize raw Adzuna API job object into standardized CareerLens schema."""
     clean_title = clean_html(raw_job.get('title') or 'Untitled Job')
@@ -156,6 +161,7 @@ def normalize_adzuna_job(
     
     company_obj = raw_job.get('company') or {}
     company_name = clean_html(company_obj.get('display_name') if isinstance(company_obj, dict) else str(company_obj)) or 'Company not specified'
+    company_logo = company_obj.get('logo_url') if isinstance(company_obj, dict) else None
 
     location_obj = raw_job.get('location') or {}
     if isinstance(location_obj, dict):
@@ -173,18 +179,14 @@ def normalize_adzuna_job(
 
     category_obj = raw_job.get('category') or {}
     category_label = category_obj.get('label') if isinstance(category_obj, dict) else None
+    redirect_url = raw_job.get('redirect_url') or ''
+    raw_created = raw_job.get('created')
 
-    # Calculate CareerLens match score if user skills are available
-    match_score, matched_skills, missing_skills = calculate_adzuna_job_match(
-        clean_title,
-        clean_desc,
-        user_skills or [],
-    )
-
-    return {
+    base_item = {
         'id': str(raw_job.get('id') or ''),
         'title': clean_title,
         'company': company_name,
+        'company_logo': company_logo,
         'location': location_name,
         'description': clean_desc,
         'salary_min': float(salary_min) if salary_min is not None else None,
@@ -193,13 +195,43 @@ def normalize_adzuna_job(
         'salary_is_predicted': bool(raw_job.get('salary_is_predicted')),
         'job_type': job_type,
         'category': category_label,
-        'redirect_url': raw_job.get('redirect_url') or '',
-        'created': format_posting_date(raw_job.get('created')),
-        'match_score': match_score,
-        'matched_skills': matched_skills,
-        'missing_skills': missing_skills,
+        'redirect_url': redirect_url,
+        'created': format_posting_date(raw_created),
+        'created_iso': raw_created,
         'source': 'adzuna',
     }
+
+    if candidate_profile is not None:
+        scoring = score_job_for_candidate(
+            base_item,
+            candidate_profile,
+            career_level=career_level,
+            selected_experience_band=selected_experience_band,
+        )
+        base_item.update(scoring)
+    else:
+        meta = parse_job_metadata(clean_title, clean_desc, location_name, job_type, redirect_url)
+        match_score, matched_skills, missing_skills = calculate_adzuna_job_match(
+            clean_title,
+            clean_desc,
+            user_skills or [],
+        )
+        base_item.update({
+            **meta,
+            'match_score': match_score,
+            'insufficient_data': False,
+            'matched_skills': matched_skills,
+            'missing_skills': missing_skills,
+            'recommendation_reasons': (
+                [f'Matches {len(matched_skills)} skill(s) from your profile.']
+                if matched_skills
+                else []
+            ),
+            'experience_mismatch': None,
+            'score_breakdown': {},
+        })
+
+    return base_item
 
 
 async def search_adzuna_jobs(
@@ -211,9 +243,19 @@ async def search_adzuna_jobs(
     salary_max: Optional[int] = None,
     country: Optional[str] = None,
     user_skills: Optional[List[str]] = None,
+    candidate_profile: Optional[Dict[str, Any]] = None,
+    career_level: str = 'fresher',
+    work_arrangement: Optional[str] = None,
+    job_type: Optional[str] = None,
+    experience_range: Optional[str] = None,
+    company: Optional[str] = None,
+    required_skills: Optional[List[str]] = None,
+    industry: Optional[str] = None,
+    sort_by: str = 'best_match',
 ) -> Dict[str, Any]:
     """
-    Search live jobs from Adzuna API and return normalized paginated results with CareerLens matching.
+    Search live jobs from Adzuna API and return normalized, deduplicated, paginated results
+    with CareerLens fresher/experienced AI matching.
     """
     app_id = settings.adzuna_app_id
     app_key = settings.adzuna_app_key
@@ -237,14 +279,42 @@ async def search_adzuna_jobs(
         'content-type': 'application/json',
     }
 
+    query_parts: List[str] = []
     if query and query.strip():
-        params['what'] = query.strip()
+        query_parts.append(query.strip())
+    if company and company.strip() and company.strip().lower() not in (query or '').lower():
+        query_parts.append(company.strip())
+    if job_type and job_type.lower() in {'internship', 'graduate_trainee', 'entry_level'}:
+        jt_kw = job_type.replace('_', ' ')
+        if jt_kw not in (query or '').lower():
+            query_parts.append(jt_kw)
+    if work_arrangement and work_arrangement.lower() == 'remote' and 'remote' not in (query or '').lower():
+        query_parts.append('remote')
+    if required_skills:
+        for sk in required_skills[:3]:
+            if sk.strip() and sk.strip().lower() not in (query or '').lower():
+                query_parts.append(sk.strip())
+
+    if query_parts:
+        params['what'] = ' '.join(query_parts)
     if location and location.strip():
         params['where'] = location.strip()
     if salary_min is not None and salary_min > 0:
         params['salary_min'] = salary_min
     if salary_max is not None and salary_max > 0:
         params['salary_max'] = salary_max
+    if job_type:
+        jt_low = job_type.lower()
+        if jt_low == 'full_time':
+            params['full_time'] = 1
+        elif jt_low == 'part_time':
+            params['part_time'] = 1
+        elif jt_low == 'contract':
+            params['contract'] = 1
+    if sort_by == 'most_recent':
+        params['sort_by'] = 'date'
+    elif sort_by == 'salary':
+        params['sort_by'] = 'salary'
 
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -263,10 +333,17 @@ async def search_adzuna_jobs(
                     detail='Adzuna API rate limit exceeded.',
                 )
             elif response.status_code != 200:
+                raw_text = (response.text or '').strip()
+                is_html = raw_text.lower().startswith('<!doctype') or raw_text.lower().startswith('<html')
+                clean_detail = (
+                    f'Adzuna job search is temporarily unavailable (HTTP {response.status_code}). Please try again in a moment.'
+                    if is_html or response.status_code >= 500
+                    else f'Adzuna API error: {clean_html(raw_text)[:200]}'
+                )
                 raise AdzunaAPIError(
                     f'Adzuna API returned unexpected status code {response.status_code}',
                     status_code=502,
-                    detail=f'Adzuna API error: {response.text[:200]}',
+                    detail=clean_detail,
                 )
 
             data = response.json()
@@ -286,16 +363,59 @@ async def search_adzuna_jobs(
 
     raw_results = data.get('results') or []
     total_count = int(data.get('count') or len(raw_results))
-    total_pages = max(1, (total_count + safe_results_per_page - 1) // safe_results_per_page)
+    # Adzuna API supports up to 50 pages
+    adzuna_max_pages = 50
+    computed_pages = max(1, math.ceil(total_count / safe_results_per_page)) if total_count > 0 else 1
+    total_pages = min(adzuna_max_pages, computed_pages)
 
-    normalized_jobs = [
-        normalize_adzuna_job(job, country=target_country, user_skills=user_skills)
-        for job in raw_results
-    ]
+    normalized_jobs: List[Dict[str, Any]] = []
+    seen_keys = set()
+    for job in raw_results:
+        item = normalize_adzuna_job(
+            job,
+            country=target_country,
+            user_skills=user_skills,
+            candidate_profile=candidate_profile,
+            career_level=career_level,
+            selected_experience_band=experience_range,
+        )
+        dedupe_key = (
+            item['title'].strip().lower(),
+            item['company'].strip().lower(),
+            item['location'].strip().lower(),
+        )
+        if dedupe_key in seen_keys:
+            continue
+        seen_keys.add(dedupe_key)
 
-    # If user skills were provided, optionally sort current page by match_score descending
-    if user_skills:
-        normalized_jobs.sort(key=lambda j: j['match_score'], reverse=True)
+        if not matches_search_filters(
+            item,
+            career_level=career_level,
+            work_arrangement=work_arrangement,
+            job_type_filter=job_type,
+            experience_range=experience_range,
+            company=company,
+            required_skills_filter=required_skills,
+            industry=industry,
+        ):
+            continue
+        normalized_jobs.append(item)
+
+    if sort_by == 'most_recent':
+        normalized_jobs.sort(key=lambda j: j.get('created_iso') or '', reverse=True)
+    elif sort_by == 'experience_level':
+        normalized_jobs.sort(
+            key=lambda j: (j.get('experience_min_years') if j.get('experience_min_years') is not None else 99.0)
+        )
+    elif sort_by == 'salary':
+        normalized_jobs.sort(
+            key=lambda j: (j.get('salary_max') or j.get('salary_min') or 0.0),
+            reverse=True,
+        )
+    elif candidate_profile is not None or user_skills:
+        normalized_jobs.sort(key=lambda j: (j.get('match_score') if j.get('match_score') is not None else -1.0), reverse=True)
+
+    insufficient_profile = bool(candidate_profile is not None and not candidate_profile.get('has_sufficient_data'))
 
     return {
         'results': normalized_jobs,
@@ -304,6 +424,10 @@ async def search_adzuna_jobs(
         'results_per_page': safe_results_per_page,
         'total_pages': total_pages,
         'country': target_country,
-        'personalized': bool(user_skills),
-        'user_skills_used': user_skills or [],
+        'personalized': bool(candidate_profile is not None and not insufficient_profile) or bool(user_skills),
+        'user_skills_used': (candidate_profile.get('skills') if candidate_profile else user_skills) or [],
+        'career_level': career_level,
+        'sort_by': sort_by,
+        'provider_status': 'ok',
+        'insufficient_profile_data': insufficient_profile,
     }

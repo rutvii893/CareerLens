@@ -190,6 +190,7 @@ def ensure_db_defaults(force: bool = False) -> None:
             CREATE INDEX IF NOT EXISTS ix_career_roadmaps_user_id ON career_roadmaps (user_id);
             CREATE INDEX IF NOT EXISTS ix_interview_sessions_user_id ON interview_sessions (user_id);
             CREATE INDEX IF NOT EXISTS ix_applications_user_id ON applications (user_id);
+            CREATE INDEX IF NOT EXISTS ix_skill_history_user_id ON skill_history (user_id);
         """
         try:
             with engine.begin() as connection:
@@ -232,6 +233,7 @@ def ensure_db_defaults(force: bool = False) -> None:
         "CREATE INDEX IF NOT EXISTS ix_career_roadmaps_user_id ON career_roadmaps (user_id)",
         "CREATE INDEX IF NOT EXISTS ix_interview_sessions_user_id ON interview_sessions (user_id)",
         "CREATE INDEX IF NOT EXISTS ix_applications_user_id ON applications (user_id)",
+        "CREATE INDEX IF NOT EXISTS ix_skill_history_user_id ON skill_history (user_id)",
     ]
     statements.extend(index_statements)
 

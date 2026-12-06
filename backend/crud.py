@@ -73,6 +73,8 @@ def add_user_custom_skill(db: Session, user_id: int, skill_name: str) -> List[st
         db.add(user)
         db.commit()
         db.refresh(user)
+        from .services.dashboard_analytics import record_skill_history_snapshots
+        record_skill_history_snapshots(db, user_id, {cleaned: 65.0}, source='custom_skill')
     return user.custom_skills or []
 
 
@@ -97,6 +99,8 @@ def update_user_skill_assessment(db: Session, user_id: int, skill_name: str, cur
     db.add(user)
     db.commit()
     db.refresh(user)
+    from .services.dashboard_analytics import record_skill_history_snapshots
+    record_skill_history_snapshots(db, user_id, {skill_name.strip(): float(current_score)}, source='assessment')
     return assessments
 
 
@@ -324,6 +328,15 @@ def update_career_roadmap_phase(db: Session, roadmap_id: int, user_id: int, phas
         db.add(roadmap_obj)
         db.commit()
         db.refresh(roadmap_obj)
+        if updated_task_skill and user_obj:
+            synced_score = (
+                (user_obj.preferences or {})
+                .get('skill_assessments', {})
+                .get(updated_task_skill, {})
+                .get('learning_progress', 0.0)
+            )
+            from .services.dashboard_analytics import record_skill_history_snapshots
+            record_skill_history_snapshots(db, user_id, {updated_task_skill: float(synced_score)}, source='roadmap')
     return roadmap_obj
 
 
@@ -529,78 +542,37 @@ def get_dashboard_metrics(db: Session, user_id: int, target_role_override: Optio
     resume_id = resume.id if resume else None
     resume_filename = resume.filename if resume else None
 
-    # Extracted skills from resume + custom user skills
-    extracted = list(latest_ats.extracted_skills or []) if latest_ats else []
-    custom = list(user.custom_skills or []) if user else []
-    all_skills_unique = list(dict.fromkeys(extracted + custom))
+    # Unified skill proficiency & gap calculation (shared with /users/me/skills and /users/me/analytics)
+    from .services.dashboard_analytics import compute_skill_proficiency_profile
+    prof_profile = compute_skill_proficiency_profile(db, user, latest_ats, target_role_override=target_role_override)
+
+    all_skills_unique = prof_profile['all_skills']
     user_skills_set = {s.lower() for s in all_skills_unique}
+    extracted = prof_profile['extracted_skills']
+    target_role = prof_profile['target_role']
+    target_score = prof_profile['target_score']
+    req_skills = prof_profile['required_skills']
+    overall_skill_gap = prof_profile['overall_skill_gap_percentage']
 
-    # User target role & target score preferences
-    prefs = dict(user.preferences or {}) if user else {}
-    target_role = (target_role_override or (user.target_role if user and user.target_role else 'Full Stack Engineer')).strip()
-    target_score = float(prefs.get('target_score', 80.0))
-    skill_assessments = dict(prefs.get('skill_assessments') or {})
-
-    from .services.career_intelligence import find_or_create_role, role_skills, DEFAULT_ROLE_PROFILES
-
-    # Determine required skills for target role
-    role_obj = find_or_create_role(db, None, target_role)
-    req_skills = role_skills(role_obj) if role_obj and role_obj.skills else DEFAULT_ROLE_PROFILES.get(target_role, ['Python', 'JavaScript', 'React', 'SQL', 'Git', 'REST API', 'Docker'])
-
-    # Calculate skill gaps according to formula: max(0, Target - Current) / Target * 100
-    # Deduplicate all user skills
-    user_skills_map = {} # skill_lower -> {name, source: 'resume'|'custom', learning_progress: float}
-    for s in extracted:
-        user_skills_map[s.lower()] = {'name': s, 'source': 'resume', 'learning_progress': 0.0}
-    for s in custom:
-        if s.lower() not in user_skills_map:
-            user_skills_map[s.lower()] = {'name': s, 'source': 'custom', 'learning_progress': 0.0}
-    for s, meta in skill_assessments.items():
-        if s.lower() in user_skills_map:
-            user_skills_map[s.lower()]['learning_progress'] = float(meta.get('learning_progress', meta.get('current_score', 0.0)))
-        else:
-            user_skills_map[s.lower()] = {'name': s, 'source': 'assessed', 'learning_progress': float(meta.get('learning_progress', meta.get('current_score', 0.0)))}
-
-    # Calculate skill gaps according to evidence-based model:
-    # Detected skills are present in resume/custom profile.
-    # Learning progress (0-100%) comes from completed roadmap tasks.
-    # Gap percentage: 0.0% if skill is detected or learning_progress >= 100%, else max(0, 100 - learning_progress)
-    individual_gaps = []
-    assessed_items = []
-
-    for skill in req_skills:
-        s_lower = skill.lower()
-        if s_lower in user_skills_map:
-            info = user_skills_map[s_lower]
-            learning_pct = info['learning_progress']
-            # Skill is present/detected on profile.
-            detected = True
-            c_score = max(100.0 if detected else 0.0, learning_pct)
-            source_tag = info['source']
-            gap_pct = max(0.0, round(100.0 - c_score, 1))
-            status_label = 'meets_target'
-        else:
-            # Skill is missing from user profile & resume
-            c_score = 0.0
-            source_tag = 'missing'
-            gap_pct = 100.0
-            status_label = 'missing'
-
-        individual_gaps.append(gap_pct)
-        assessed_items.append({
-            'name': skill,
-            'current_score': c_score,
-            'target_score': target_score,
-            'gap_percentage': gap_pct,
-            'status': status_label,
-            'source': source_tag,
-            'learning_progress': user_skills_map[s_lower]['learning_progress'] if s_lower in user_skills_map else 0.0,
-        })
-
-    overall_skill_gap = round(sum(individual_gaps) / len(individual_gaps), 1) if individual_gaps else 0.0
+    req_skills_set = {s.lower() for s in req_skills}
+    assessed_items = [
+        {
+            'name': item.name,
+            'current_score': item.current_score,
+            'target_score': item.target_score,
+            'gap_percentage': item.gap_percentage,
+            'status': item.status,
+            'source': item.source,
+            'learning_progress': item.learning_progress,
+        }
+        for item in prof_profile['assessments']
+        if item.name.lower() in req_skills_set
+    ]
 
     # Roadmap and Interview performance
     roadmap = get_latest_career_roadmap(db, user_id, resume_id, target_role=target_role)
+    if roadmap is None and not target_role_override:
+        roadmap = get_latest_career_roadmap(db, user_id, resume_id)
     interviews = list_user_interview_sessions(db, user_id)
     scored_interviews = [session.score for session in interviews if session.score is not None]
     interview_average = round(sum(scored_interviews) / len(scored_interviews), 2) if scored_interviews else 0.0

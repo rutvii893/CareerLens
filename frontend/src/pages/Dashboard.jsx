@@ -29,24 +29,60 @@ import {
 import { useUser } from '../context/UserContext';
 import { userService } from '../services/userService';
 import CareerEvidenceMap from '../components/common/CareerEvidenceMap';
+import DashboardSummaryCards from '../components/dashboard/DashboardSummaryCards';
+import SkillProficiencyChart from '../components/dashboard/SkillProficiencyChart';
+import CareerReadinessRadar from '../components/dashboard/CareerReadinessRadar';
+import SkillProgressChart from '../components/dashboard/SkillProgressChart';
+import ApplicationDonutChart from '../components/dashboard/ApplicationDonutChart';
+import SkillGapComparison from '../components/dashboard/SkillGapComparison';
 
 const Dashboard = () => {
   const { user, targetRole, updateTargetGoal } = useUser();
   const [metrics, setMetrics] = useState(null);
   const [skillsData, setSkillsData] = useState(null);
+  const [analytics, setAnalytics] = useState(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(true);
+  const [timelinePeriod, setTimelinePeriod] = useState('monthly');
+  const [appDaysFilter, setAppDaysFilter] = useState(null);
+  const [gapRoleOverride, setGapRoleOverride] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [editingGoal, setEditingGoal] = useState(false);
   const [targetRoleInput, setTargetRoleInput] = useState(targetRole || 'Full Stack Engineer');
   const [savingGoal, setSavingGoal] = useState(false);
 
+  const fetchAnalytics = async ({
+    role = gapRoleOverride || targetRole,
+    period = timelinePeriod,
+    days = appDaysFilter,
+  } = {}) => {
+    setAnalyticsLoading(true);
+    try {
+      const data = await userService.getDashboardAnalytics({
+        targetRole: role,
+        period,
+        days,
+      });
+      setAnalytics(data);
+    } catch (err) {
+      console.warn('Could not load dashboard analytics:', err);
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  };
+
   const fetchDashboardData = async (roleToFetch = targetRole) => {
     setLoading(true);
     setError('');
     try {
-      const [metricsRes, skillsRes] = await Promise.allSettled([
+      const [metricsRes, skillsRes, analyticsRes] = await Promise.allSettled([
         userService.getDashboardMetrics(roleToFetch),
         userService.getSkills(roleToFetch),
+        userService.getDashboardAnalytics({
+          targetRole: gapRoleOverride || roleToFetch,
+          period: timelinePeriod,
+          days: appDaysFilter,
+        }),
       ]);
 
       if (metricsRes.status === 'fulfilled') {
@@ -61,11 +97,15 @@ const Dashboard = () => {
       if (skillsRes.status === 'fulfilled') {
         setSkillsData(skillsRes.value);
       }
+      if (analyticsRes.status === 'fulfilled') {
+        setAnalytics(analyticsRes.value);
+      }
     } catch (err) {
       console.error('Failed to load dashboard:', err);
       setError(err.response?.data?.detail || 'Unable to load your live career intelligence data. Please check your connection.');
     } finally {
       setLoading(false);
+      setAnalyticsLoading(false);
     }
   };
 
@@ -258,7 +298,10 @@ const Dashboard = () => {
         </form>
       )}
 
-      {/* 2. Top Overview: "Your Next Best Move" Hero + Key Stats */}
+      {/* 2. Career Readiness Summary Cards */}
+      <DashboardSummaryCards summary={analytics?.summary_cards} loading={analyticsLoading} />
+
+      {/* 3. Top Overview: "Your Next Best Move" Hero + Key Stats */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Prominent Next Best Move Hero (7 cols) */}
         <div className="lg:col-span-7 card-base p-6 sm:p-7 bg-gradient-to-br from-white via-blue-50/30 to-violet-50/30 border-blue-200/80 flex flex-col justify-between relative overflow-hidden">
@@ -358,7 +401,63 @@ const Dashboard = () => {
         </div>
       </div>
 
-      {/* 3. SIGNATURE FEATURE: Career Evidence Map */}
+      {/* 4. Skill Proficiency Overview & Career Readiness Radar */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-6">
+          <SkillProficiencyChart
+            skills={analytics?.skill_proficiency || []}
+            strongestSkills={analytics?.strongest_skills || []}
+            skillsNeedingImprovement={analytics?.skills_needing_improvement || []}
+            loading={analyticsLoading}
+          />
+        </div>
+        <div className="lg:col-span-6">
+          <CareerReadinessRadar
+            dimensions={analytics?.readiness_radar || []}
+            loading={analyticsLoading}
+          />
+        </div>
+      </div>
+
+      {/* 5. Skill Development Timeline & Job Application Analytics */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-7">
+          <SkillProgressChart
+            timeline={analytics?.skill_timeline}
+            period={timelinePeriod}
+            onPeriodChange={(newPeriod) => {
+              setTimelinePeriod(newPeriod);
+              fetchAnalytics({ period: newPeriod });
+            }}
+            loading={analyticsLoading}
+          />
+        </div>
+        <div className="lg:col-span-5">
+          <ApplicationDonutChart
+            analytics={analytics?.application_analytics}
+            daysFilter={appDaysFilter}
+            onDaysChange={(newDays) => {
+              setAppDaysFilter(newDays);
+              fetchAnalytics({ days: newDays });
+            }}
+            loading={analyticsLoading}
+          />
+        </div>
+      </div>
+
+      {/* 6. Skill Gap Insights */}
+      <SkillGapComparison
+        skillGapAnalysis={analytics?.skill_gap_analysis}
+        availableRoles={analytics?.available_roles || []}
+        selectedRole={gapRoleOverride || targetRole}
+        onRoleChange={(newRole) => {
+          setGapRoleOverride(newRole);
+          fetchAnalytics({ role: newRole });
+        }}
+        loading={analyticsLoading}
+      />
+
+      {/* 7. SIGNATURE FEATURE: Career Evidence Map */}
       <CareerEvidenceMap
         skillsData={skillsData}
         metrics={metrics}

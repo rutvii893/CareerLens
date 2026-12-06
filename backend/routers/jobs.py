@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from .. import crud, schemas
 from ..dependencies import get_current_user, get_db, get_optional_current_user
 from ..services.adzuna_service import AdzunaAPIError, search_adzuna_jobs
+from ..services.job_matching_engine import extract_candidate_profile
 
 router = APIRouter(prefix='/jobs', tags=['jobs'])
 
@@ -21,31 +22,47 @@ async def search_jobs(
     country: Optional[str] = Query(None, description='Two-letter country code (e.g. in, us, gb)'),
     personalized: bool = Query(True, description='Enable personalized CareerLens skill matching against resume'),
     resume_id: Optional[int] = Query(None, description='Optional specific resume ID to match against'),
+    career_level: Optional[str] = Query(None, pattern='^(fresher|experienced)$', description='Career level mode'),
+    work_arrangement: Optional[str] = Query(None, description='Remote, Hybrid, Onsite, or all'),
+    job_type: Optional[str] = Query(None, description='full_time, internship, graduate_trainee, entry_level, contract, part_time'),
+    experience_range: Optional[str] = Query(None, description='0-1, 1-3, 3-5, 5-8, 8+'),
+    exact_years: Optional[float] = Query(None, ge=0, le=60, description='Exact years of experience'),
+    company: Optional[str] = Query(None, description='Company name filter'),
+    skills: Optional[str] = Query(None, description='Comma-separated technical skills filter'),
+    current_title: Optional[str] = Query(None, description='Current job title for experienced matching'),
+    previous_title: Optional[str] = Query(None, description='Previous job title for experienced matching'),
+    industry: Optional[str] = Query(None, description='Industry filter/alignment'),
+    sort_by: str = Query('best_match', pattern='^(best_match|most_recent|experience_level|salary)$'),
     db: Session = Depends(get_db),
     current_user=Depends(get_optional_current_user),
 ):
     """
     Search real live job listings via the official Adzuna Job Search API.
-    Optionally computes personalized CareerLens match scores against the user's analyzed resume skills.
+    Computes personalized CareerLens fresher/experienced AI match scores when enabled.
     """
-    user_skills = []
+    skills_filter = [s.strip() for s in skills.split(',') if s.strip()] if skills else None
+    candidate_profile = None
+    user_skills: list[str] = []
+    effective_level = career_level or 'fresher'
 
     if personalized and current_user:
-        if resume_id is not None:
-            resume = crud.get_resume(db, resume_id)
-            if resume and resume.user_id == current_user.id and resume.ats_results:
-                ats_result = resume.ats_results[0] if resume.ats_results else None
-                if ats_result:
-                    user_skills = list(ats_result.extracted_skills or [])
-        else:
-            latest_ats = crud.get_latest_ats_result(db, current_user.id)
-            if latest_ats:
-                user_skills = list(latest_ats.extracted_skills or [])
-        
-        # Also include user's custom skills
-        user_db = crud.get_user(db, current_user.id)
-        if user_db and user_db.custom_skills:
-            user_skills = list(dict.fromkeys(user_skills + list(user_db.custom_skills)))
+        overrides = {
+            'career_level': career_level,
+            'exact_years': exact_years,
+            'current_title': current_title,
+            'previous_title': previous_title,
+            'industry': industry,
+        }
+        candidate_profile = extract_candidate_profile(
+            db=db,
+            user_id=current_user.id,
+            resume_id=resume_id,
+            overrides=overrides,
+        )
+        user_skills = list(candidate_profile.get('skills') or [])
+        effective_level = career_level or candidate_profile.get('career_level') or 'fresher'
+    elif career_level:
+        effective_level = career_level
 
     try:
         results = await search_adzuna_jobs(
@@ -57,6 +74,15 @@ async def search_jobs(
             salary_max=salary_max,
             country=country,
             user_skills=user_skills if user_skills else None,
+            candidate_profile=candidate_profile,
+            career_level=effective_level,
+            work_arrangement=work_arrangement,
+            job_type=job_type,
+            experience_range=experience_range,
+            company=company,
+            required_skills=skills_filter,
+            industry=industry,
+            sort_by=sort_by,
         )
         return schemas.AdzunaJobSearchResponse(**results)
     except AdzunaAPIError as exc:

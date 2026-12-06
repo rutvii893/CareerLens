@@ -14,6 +14,17 @@ export const userService = {
     const response = await api.get('/users/me/dashboard', { params });
     return response.data;
   },
+  getDashboardAnalytics: async ({ targetRole = null, period = 'monthly', days = null } = {}) => {
+    const params = { period };
+    if (targetRole) params.targetRole = targetRole;
+    if (days) params.days = days;
+    const response = await api.get('/users/me/analytics', { params });
+    return response.data;
+  },
+  updateCareerPreferences: async (prefs) => {
+    const response = await api.put('/users/me/career-preferences', prefs);
+    return response.data;
+  },
   getSkills: async (targetRole = null) => {
     const params = targetRole ? { targetRole } : {};
     const response = await api.get('/users/me/skills', { params });

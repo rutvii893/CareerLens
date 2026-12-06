@@ -24,11 +24,17 @@ SECTION_ALIASES = {
 
 SKILL_CATALOG = (
     'Python', 'Java', 'JavaScript', 'TypeScript', 'C++', 'C#', 'SQL', 'HTML', 'CSS',
-    'React', 'Angular', 'Vue', 'Node.js', 'Django', 'FastAPI', 'Flask', 'Spring',
-    'PostgreSQL', 'MySQL', 'MongoDB', 'AWS', 'Azure', 'Docker', 'Kubernetes', 'Git',
-    'REST API', 'GraphQL', 'Machine Learning', 'Deep Learning', 'Data Analysis',
+    'Go', 'Rust', 'Ruby', 'PHP', 'Swift', 'Kotlin',
+    'React', 'Angular', 'Vue', 'Next.js', 'Tailwind CSS', 'Node.js', 'Express',
+    'Django', 'FastAPI', 'Flask', 'Spring', 'Spring Boot',
+    'PostgreSQL', 'MySQL', 'MongoDB', 'Redis', 'Firebase',
+    'AWS', 'Azure', 'GCP', 'Docker', 'Kubernetes', 'Terraform', 'Linux', 'CI/CD', 'Git',
+    'REST API', 'GraphQL', 'Microservices', 'System Design', 'Data Structures', 'Algorithms',
+    'Machine Learning', 'Deep Learning', 'Data Analysis', 'NLP', 'ETL', 'Data Warehousing',
+    'Spark', 'Kafka', 'Airflow', 'Tableau', 'Power BI', 'Scikit-Learn',
     'TensorFlow', 'PyTorch', 'Pandas', 'NumPy', 'Figma', 'User Research', 'Wireframing',
     'Product Strategy', 'Agile', 'Scrum', 'Project Management',
+    'Communication', 'Problem-solving', 'Problem Solving', 'Leadership', 'Teamwork',
 )
 
 EXPECTED_SECTIONS = ('summary', 'experience', 'education', 'skills', 'projects')

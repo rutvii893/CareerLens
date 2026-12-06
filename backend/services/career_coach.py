@@ -216,8 +216,13 @@ def answer_career_question(
 
     provider = 'deterministic_fallback'
     try:
-        answer = GeminiService().generate(prompt)
-        provider = 'gemini'
+        candidate_answer = GeminiService().generate(prompt)
+        alnum_count = sum(1 for ch in (candidate_answer or '') if ch.isalnum())
+        if alnum_count >= 20:
+            answer = candidate_answer
+            provider = 'gemini'
+        else:
+            answer = _fallback_answer(question, context, history)
     except GeminiServiceError:
         answer = _fallback_answer(question, context, history)
 

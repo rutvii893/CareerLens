@@ -1,3 +1,4 @@
+import logging
 import os
 from uuid import uuid4
 
@@ -9,6 +10,7 @@ from ..dependencies import get_current_user, get_db
 from ..services.resume_intelligence import ResumeIntelligenceError, analyze_resume_file
 
 router = APIRouter(prefix='/resumes', tags=['resumes'])
+logger = logging.getLogger(__name__)
 MAX_RESUME_BYTES = 10 * 1024 * 1024
 
 
@@ -31,6 +33,11 @@ def upload_resume(file: UploadFile = File(...), db: Session = Depends(get_db), c
     stored_filename = f'{uuid4().hex}_{original_filename}'
     destination_path = os.path.join(user_folder, stored_filename)
     file_bytes = file.file.read(MAX_RESUME_BYTES + 1)
+    if not file_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail='Uploaded file is empty. Please select a readable PDF or DOCX file.',
+        )
     if len(file_bytes) > MAX_RESUME_BYTES:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail='Resume file must be 10 MB or smaller')
     with open(destination_path, 'wb') as buffer:
@@ -40,6 +47,7 @@ def upload_resume(file: UploadFile = File(...), db: Session = Depends(get_db), c
     try:
         analysis = analyze_resume_file(destination_path, file.content_type)
     except ResumeIntelligenceError as exc:
+        logger.warning('Resume parsing failed for user_id=%s resume_id=%s: %s', current_user.id, resume.id, exc)
         resume.status = 'extraction_failed'
         db.add(resume)
         db.commit()
@@ -47,6 +55,12 @@ def upload_resume(file: UploadFile = File(...), db: Session = Depends(get_db), c
 
     crud.update_resume_analysis_text(db, resume, analysis['extracted_text'])
     crud.create_ats_result(db, resume.id, analysis)
+    from ..services.dashboard_analytics import _estimate_resume_skill_score, record_skill_history_snapshots
+    skill_scores = {
+        skill: _estimate_resume_skill_score(skill, analysis.get('extracted_text'))
+        for skill in (analysis.get('extracted_skills') or [])
+    }
+    record_skill_history_snapshots(db, current_user.id, skill_scores, source='resume_analysis')
     return schemas.ResumeUploadResponse(id=resume.id, filename=resume.filename, status=resume.status)
 
 
